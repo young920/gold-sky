@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>金价观测 · Gold Monitor</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.9/dist/chart.umd.min.js"></script>
+<style>
+  :root {
+    --bg: #0c0c0e;
+    --fg: #e8e6e1;
+    --dim: #7a7770;
+    --line: #26262a;
+    --accent: #d4b46a;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: var(--bg); color: var(--fg);
+    font-family: "SF Mono", ui-monospace, "JetBrains Mono", Menlo, monospace;
+    min-height: 100vh; padding: 32px 24px 64px;
+    max-width: 960px; margin: 0 auto;
+  }
+  header {
+    display: flex; justify-content: space-between; align-items: baseline;
+    border-bottom: 1px solid var(--line); padding-bottom: 20px; margin-bottom: 28px;
+  }
+  h1 { font-size: 17px; font-weight: 500; letter-spacing: 0.12em; }
+  #status { font-size: 11px; color: var(--dim); }
+  #status .dot { display:inline-block; width:6px; height:6px; border-radius:50%; background:#3fbf6f; margin-right:6px; vertical-align:1px;}
+  #status.err .dot { background:#e05c5c; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 1px; background: var(--line); border: 1px solid var(--line); margin-bottom: 28px; }
+  .cell { background: var(--bg); padding: 18px 20px; }
+  .cell .label { font-size: 10px; color: var(--dim); letter-spacing: 0.15em; text-transform: uppercase; margin-bottom: 8px; }
+  .cell .value { font-size: 26px; font-weight: 500; font-variant-numeric: tabular-nums; }
+  .cell .unit { font-size: 11px; color: var(--dim); margin-left: 4px; }
+  .cell .chg { font-size: 11px; margin-top: 6px; }
+  .up { color: #e05c5c; } .down { color: #3fbf6f; }
+  #chartwrap { border: 1px solid var(--line); padding: 16px; }
+  footer { margin-top: 20px; font-size: 10px; color: var(--dim); line-height: 1.8; }
+  footer a { color: var(--dim); }
+</style>
+</head>
+<body>
+<header>
+  <h1>金价观测 / GOLD</h1>
+  <div id="status"><span class="dot"></span>连接中…</div>
+</header>
+
+<div class="grid">
+  <div class="cell">
+    <div class="label">国际金价 XAU/USD</div>
+    <div class="value">$<span id="usd">—</span></div>
+    <div class="chg" id="usdChg">开盘 —</div>
+  </div>
+  <div class="cell">
+    <div class="label">元 / 克（美元折算）</div>
+    <div class="value"><span id="cny">—</span><span class="unit">CNY/g</span></div>
+    <div class="chg" id="cnyNote">汇率 —</div>
+  </div>
+  <div class="cell">
+    <div class="label">白银 XAG/USD</div>
+    <div class="value">$<span id="ag">—</span><span class="unit">/oz</span></div>
+    <div class="chg" id="ratio">金银比 —</div>
+  </div>
+</div>
+
+<div id="chartwrap"><canvas id="chart" height="90"></canvas></div>
+
+<footer>
+  数据源 gold-api.com（秒级更新）· 汇率 frankfurter.app · 每 30 秒自动刷新<br>
+  「元/克」为国际金价按汇率折算的理论价，不等于国内金店零售价（含加工费与品牌溢价）。
+</footer>
+
+<script>
+const OZ = 31.1034768;
+let series = [], sessionOpen = null, fx = null;
+
+const chart = new Chart(document.getElementById('chart'), {
+  type: 'line',
+  data: { labels: [], datasets: [{
+    data: [], borderColor: '#d4b46a', borderWidth: 1.5,
+    pointRadius: 0, tension: 0.15, fill: false
+  }]},
+  options: {
+    animation: false, responsive: true,
+    plugins: { legend: { display: false } },
+    scales: {
+      x: { grid: { color: '#1a1a1e' }, ticks: { color: '#7a7770', maxTicksLimit: 8, font: { size: 10 } } },
+      y: { grid: { color: '#1a1a1e' }, ticks: { color: '#7a7770', font: { size: 10 } } }
+    }
+  }
+});
+
+async function fetchJSON(url) {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(r.status);
+  return r.json();
+}
+
+async function refresh() {
+  const st = document.getElementById('status');
+  try {
+    if (fx === null) {
+      try { fx = (await fetchJSON('https://api.frankfurter.app/latest?from=USD&to=CNY')).rates.CNY; } catch(e) { fx = 7.1; }
+    }
+    const [xau, xag] = await Promise.all([
+      fetchJSON('https://api.gold-api.com/price/XAU'),
+      fetchJSON('https://api.gold-api.com/price/XAG'),
+    ]);
+    if (sessionOpen === null) sessionOpen = xau.price;
+
+    document.getElementById('usd').textContent = xau.price.toFixed(2);
+    const cnyPerG = xau.price / OZ * fx;
+    document.getElementById('cny').textContent = cnyPerG.toFixed(2);
+    document.getElementById('cnyNote').textContent = '汇率 1 USD = ' + fx.toFixed(3) + ' CNY';
+    document.getElementById('ag').textContent = xag.price.toFixed(3);
+    document.getElementById('ratio').textContent = '金银比 ' + (xau.price / xag.price).toFixed(1);
+
+    const diff = xau.price - sessionOpen;
+    const pct = (diff / sessionOpen * 100);
+    const chg = document.getElementById('usdChg');
+    chg.textContent = (diff >= 0 ? '▲ +' : '▼ ') + diff.toFixed(2) + ' (' + pct.toFixed(2) + '%) 本次会话';
+    chg.className = 'chg ' + (diff >= 0 ? 'up' : 'down');
+
+    const now = new Date().toLocaleTimeString('zh-CN', {hour12:false});
+    series.push(xau.price);
+    chart.data.labels.push(now);
+    chart.data.datasets[0].data.push(xau.price);
+    if (series.length > 240) { series.shift(); chart.data.labels.shift(); chart.data.datasets[0].data.shift(); }
+    chart.update();
+
+    st.className = '';
+    st.innerHTML = '<span class="dot"></span>实时 · ' + now;
+  } catch (e) {
+    st.className = 'err';
+    st.innerHTML = '<span class="dot"></span>数据源异常，重试中…';
+  }
+}
+refresh();
+setInterval(refresh, 30000);
+</script>
+</body>
+</html>
