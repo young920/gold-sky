@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>金价观测 · Gold Monitor</title>
-<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.9/dist/chart.umd.min.js"></script>
+<script src="vendor/chart.umd.js"></script>
 <style>
   :root {
     --bg: #0c0c0e;
@@ -29,6 +29,7 @@
   #status { font-size: 11px; color: var(--dim); }
   #status .dot { display:inline-block; width:6px; height:6px; border-radius:50%; background:#3fbf6f; margin-right:6px; vertical-align:1px;}
   #status.err .dot { background:#e05c5c; }
+  #status.warn .dot { background:#d4b46a; }
   .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 1px; background: var(--line); border: 1px solid var(--line); margin-bottom: 28px; }
   .cell { background: var(--bg); padding: 18px 20px; }
   .cell .label { font-size: 10px; color: var(--dim); letter-spacing: 0.15em; text-transform: uppercase; margin-bottom: 8px; }
@@ -46,7 +47,7 @@
   }
   .seg button.on.gold { color: var(--accent); border-color: var(--accent); z-index: 1; position: relative; }
   .seg button.on.silver { color: var(--accent2); border-color: var(--accent2); z-index: 1; position: relative; }
-  .tabs { display: flex; gap: 8px; }
+  .tabs { display: flex; gap: 8px; flex-wrap: wrap; }
   .tabs button {
     background: none; border: 1px solid var(--line); color: var(--dim);
     font: inherit; font-size: 10px; padding: 4px 12px; cursor: pointer; letter-spacing: 0.1em;
@@ -98,22 +99,21 @@
 
 <footer>
   口径：XAU/USD = 美元 / 金衡盎司（1 盎司 = 31.1035 克），国际现货黄金标准报价；元/克 = 该价 ÷ 31.1035 × 汇率<br>
-  数据源：现价 gold-api.com（秒级）· 历史 CoinGecko PAXG/KAG（1:1 实物金锚定）· 汇率 ECB/frankfurter · 每 30 秒自动刷新<br>
+  现价与汇率：腾讯行情（国内直连）· 历史曲线：每日同步的同域快照 · 每 30 秒自动刷新<br>
   「元/克」为国际金价按汇率折算的理论价，不等于国内金店零售价（含加工费与品牌溢价）。
 </footer>
 
 <script>
 const OZ = 31.1034768;
 let fx = null;
-let asset = 'gold';        // 当前图表品种
-let range = 30;            // 当前时间视图
+let asset = 'gold';
+let range = 30;
+let fallback = null;   // data.json 兜底快照（境外访问时腾讯不通则用它）
 
-// 每个品种独立的实时曲线缓存
 const live = {
-  gold:   { series: [], times: [], open: null, color: '#d4b46a', fill: 'rgba(212,180,106,0.06)' },
-  silver: { series: [], times: [], open: null, color: '#a8b4c0', fill: 'rgba(168,180,192,0.06)' },
+  gold:   { series: [], times: [], prevClose: null, color: '#d4b46a', fill: 'rgba(212,180,106,0.06)' },
+  silver: { series: [], times: [], prevClose: null, color: '#a8b4c0', fill: 'rgba(168,180,192,0.06)' },
 };
-// 每个品种独立的 90 天历史（[[ts,price],...]）
 const daily = { gold: null, silver: null };
 
 const chart = new Chart(document.getElementById('chart'), {
@@ -132,7 +132,6 @@ const chart = new Chart(document.getElementById('chart'), {
         titleColor: '#7a7770', bodyColor: '#e8e6e1', displayColors: false,
         callbacks: {
           title: items => items[0].label + (asset === 'gold' ? ' · 黄金' : ' · 白银'),
-          // 人民币优先展示
           label: c => {
             const usd = Number(c.parsed.y);
             const cny = usd / OZ * (fx || 6.65);
@@ -160,7 +159,6 @@ function drawChart() {
     if (!hist) { chart.data.labels = []; chart.data.datasets[0].data = []; chart.update(); return; }
     const cut = Date.now() - range * 86400e3;
     const pts = hist.filter(p => p[0] >= cut).map(p => [p[0], p[1]]);
-    // 用最新实时价替换/追加今天这个点
     if (a.series.length) {
       const last = a.series[a.series.length - 1];
       const today0 = new Date(); today0.setHours(0,0,0,0);
@@ -194,69 +192,123 @@ document.querySelectorAll('.tabs button').forEach(b => {
   };
 });
 
-async function fetchJSON(url) {
-  const r = await fetch(url);
-  if (!r.ok) throw new Error(r.status);
-  return r.json();
+// ---- 数据层：腾讯行情（script 注入，无 CORS 依赖） ----
+function loadScript(url) {
+  return new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = url;
+    s.onload = resolve;
+    s.onerror = reject;
+    document.head.appendChild(s);
+  });
+}
+function parseQ(raw) {
+  // v_hf_XAU="3654.15,2.46,...,3566.26,3566.84,0,0,0,2026-11-28,伦敦金（现货黄金）";
+  if (!raw) return null;
+  const f = raw.split(',');
+  const px = parseFloat(f[0]);
+  const prev = parseFloat(f[7]);
+  if (!px) return null;
+  return { price: px, prevClose: prev || null };
+}
+
+async function fetchQuotes() {
+  await loadScript('https://qt.gtimg.cn/q=hf_XAU,hf_XAG,whUSDCNY&_=' + Date.now());
+  const g = parseQ(window.v_hf_XAU);
+  const s = parseQ(window.v_hf_XAG);
+  let f = null;
+  if (window.v_whUSDCNY) {
+    const parts = window.v_whUSDCNY.split('~');
+    f = parseFloat(parts[3]);
+  }
+  if (!g || !s) throw new Error('quote parse failed');
+  return { g, s, f };
 }
 
 async function loadHistory() {
-  const base = 'https://api.coingecko.com/api/v3/coins/';
-  try { daily.gold = (await fetchJSON(base + 'pax-gold/market_chart?vs_currency=usd&days=365&interval=daily')).prices; } catch(e) {}
-  try { daily.silver = (await fetchJSON(base + 'kinesis-silver/market_chart?vs_currency=usd&days=365&interval=daily')).prices; } catch(e) {}
+  try {
+    fallback = await (await fetch('data.json?ts=' + Math.floor(Date.now()/600000))).json();
+    if (fallback.history) {
+      if (fallback.history.gold) daily.gold = fallback.history.gold;
+      if (fallback.history.silver) daily.silver = fallback.history.silver;
+    }
+  } catch(e) {}
 }
 
-async function refresh() {
-  const st = document.getElementById('status');
-  try {
-    if (fx === null) {
-      try { fx = (await fetchJSON('https://api.frankfurter.dev/v1/latest?base=USD&symbols=CNY')).rates.CNY; } catch(e) { fx = 6.65; }
-    }
-    const [xau, xag] = await Promise.all([
-      fetchJSON('https://api.gold-api.com/price/XAU'),
-      fetchJSON('https://api.gold-api.com/price/XAG'),
-    ]);
-    const now = new Date();
-    const dayKey = 'metal-' + now.toISOString().slice(0,10);
-    const nowStr = now.toLocaleTimeString('zh-CN', {hour12:false});
+function render(px, prevClose, fxv, srcLabel) {
+  document.getElementById('usd').textContent = px.g.price.toFixed(2);
+  const cnyPerG = px.g.price / OZ * fxv;
+  document.getElementById('cny').textContent = cnyPerG.toFixed(2);
+  document.getElementById('cnyNote').textContent = '汇率 1 USD = ' + fxv.toFixed(4) + ' CNY';
+  document.getElementById('ag').textContent = px.s.price.toFixed(3);
+  document.getElementById('ratio').textContent = '金银比 ' + (px.g.price / px.s.price).toFixed(1);
 
-    // 各自的今日基线（localStorage 持久化，重开不归零）
-    for (const [key, px] of [['gold', xau.price], ['silver', xag.price]]) {
-      const a = live[key];
-      if (a.open === null) {
-        const saved = JSON.parse(localStorage.getItem(dayKey + '-' + key) || 'null');
-        if (saved) { a.open = saved.open; a.series = saved.series || []; a.times = saved.times || []; }
-        else { a.open = px; a.series = []; a.times = []; }
-      }
-      a.series.push(px); a.times.push(nowStr);
-      if (a.series.length > 480) { a.series.shift(); a.times.shift(); }
-      localStorage.setItem(dayKey + '-' + key, JSON.stringify({open: a.open, series: a.series, times: a.times}));
-    }
-
-    // 顶部卡片（黄金为主）
-    document.getElementById('usd').textContent = xau.price.toFixed(2);
-    const cnyPerG = xau.price / OZ * fx;
-    document.getElementById('cny').textContent = cnyPerG.toFixed(2);
-    document.getElementById('cnyNote').textContent = '汇率 1 USD = ' + fx.toFixed(3) + ' CNY';
-    document.getElementById('ag').textContent = xag.price.toFixed(3);
-    document.getElementById('ratio').textContent = '金银比 ' + (xau.price / xag.price).toFixed(1);
-
-    const diff = xau.price - live.gold.open;
-    const pct = (diff / live.gold.open * 100);
+  if (prevClose) {
+    const diff = px.g.price - prevClose;
+    const pct = (diff / prevClose * 100);
     const chg = document.getElementById('usdChg');
     chg.textContent = (diff >= 0 ? '▲ +' : '▼ ') + diff.toFixed(2) + ' (' + pct.toFixed(2) + '%) 今日';
     chg.className = 'chg ' + (diff >= 0 ? 'up' : 'down');
+  }
 
+  const st = document.getElementById('status');
+  st.className = srcLabel === '腾讯实时' ? '' : 'warn';
+  st.innerHTML = '<span class="dot"></span>' + srcLabel + ' · ' + new Date().toLocaleTimeString('zh-CN', {hour12:false});
+}
+
+async function refresh() {
+  const now = new Date();
+  const nowStr = now.toLocaleTimeString('zh-CN', {hour12:false});
+  try {
+    const q = await fetchQuotes();
+    if (q.f) fx = q.f;
+    // 今日实时曲线记录（localStorage，按品种分日缓存）
+    const dayKey = now.toISOString().slice(0,10);
+    for (const [key, px] of [['gold', q.g], ['silver', q.s]]) {
+      const a = live[key];
+      if (a.series.length && a.times[0] && a.times[0].slice(0,3) !== nowStr.slice(0,3)) {}
+      a.series.push(px.price); a.times.push(nowStr);
+      a.prevClose = px.prevClose;
+      if (a.series.length > 480) { a.series.shift(); a.times.shift(); }
+    }
+    localStorage.setItem('live-' + dayKey, JSON.stringify({
+      gold: { s: live.gold.series, t: live.gold.times, p: live.gold.prevClose },
+      silver: { s: live.silver.series, t: live.silver.times, p: live.silver.prevClose },
+    }));
+    render(q, q.g.prevClose, fx || 6.65, '腾讯实时');
     drawChart();
-    st.className = '';
-    st.innerHTML = '<span class="dot"></span>实时 · ' + nowStr;
   } catch (e) {
-    st.className = 'err';
-    st.innerHTML = '<span class="dot"></span>数据源异常，重试中…';
+    // 腾讯不通（境外访问）→ 用同域 data.json 兜底
+    if (fallback && fallback.gold) {
+      render(
+        { g: { price: fallback.gold.usd }, s: { price: fallback.silver.usd } },
+        null,
+        fallback.fx || fx || 6.65,
+        '快照 · ' + new Date(fallback.updated).toLocaleTimeString('zh-CN', {hour12:false})
+      );
+      drawChart();
+    } else {
+      const st = document.getElementById('status');
+      st.className = 'err';
+      st.innerHTML = '<span class="dot"></span>数据源均异常，重试中…';
+    }
   }
 }
-loadHistory().then(refresh);
-setInterval(refresh, 30000);
+
+(async () => {
+  await loadHistory();
+  // 恢复今天的实时曲线缓存
+  const dayKey = new Date().toISOString().slice(0,10);
+  try {
+    const saved = JSON.parse(localStorage.getItem('live-' + dayKey) || 'null');
+    if (saved) {
+      live.gold.series = saved.gold.s; live.gold.times = saved.gold.t; live.gold.prevClose = saved.gold.p;
+      live.silver.series = saved.silver.s; live.silver.times = saved.silver.t; live.silver.prevClose = saved.silver.p;
+    }
+  } catch(e) {}
+  refresh();
+  setInterval(refresh, 30000);
+})();
 </script>
 </body>
 </html>
