@@ -12,6 +12,7 @@
     --dim: #7a7770;
     --line: #26262a;
     --accent: #d4b46a;
+    --accent2: #a8b4c0;
   }
   * { margin: 0; padding: 0; box-sizing: border-box; }
   body {
@@ -36,14 +37,22 @@
   .cell .chg { font-size: 11px; margin-top: 6px; }
   .up { color: #e05c5c; } .down { color: #3fbf6f; }
   #chartwrap { border: 1px solid var(--line); padding: 16px; }
-  .tabs { display: flex; gap: 8px; margin-bottom: 12px; }
+  .toolbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; flex-wrap: wrap; gap: 8px; }
+  .seg { display: flex; }
+  .seg button {
+    background: none; border: 1px solid var(--line); color: var(--dim);
+    font: inherit; font-size: 11px; padding: 5px 16px; cursor: pointer; letter-spacing: 0.08em;
+    margin-right: -1px;
+  }
+  .seg button.on.gold { color: var(--accent); border-color: var(--accent); z-index: 1; position: relative; }
+  .seg button.on.silver { color: var(--accent2); border-color: var(--accent2); z-index: 1; position: relative; }
+  .tabs { display: flex; gap: 8px; }
   .tabs button {
     background: none; border: 1px solid var(--line); color: var(--dim);
     font: inherit; font-size: 10px; padding: 4px 12px; cursor: pointer; letter-spacing: 0.1em;
   }
-  .tabs button.on { color: var(--accent); border-color: var(--accent); }
+  .tabs button.on { color: var(--fg); border-color: var(--dim); }
   footer { margin-top: 20px; font-size: 10px; color: var(--dim); line-height: 1.8; }
-  footer a { color: var(--dim); }
 </style>
 </head>
 <body>
@@ -56,7 +65,7 @@
   <div class="cell">
     <div class="label">国际金价 XAU/USD</div>
     <div class="value">$<span id="usd">—</span></div>
-    <div class="chg" id="usdChg">开盘 —</div>
+    <div class="chg" id="usdChg">今日 —</div>
   </div>
   <div class="cell">
     <div class="label">元 / 克（美元折算）</div>
@@ -71,31 +80,45 @@
 </div>
 
 <div id="chartwrap">
-  <div class="tabs">
-    <button data-r="1">今日</button>
-    <button data-r="30" class="on">30天</button>
-    <button data-r="90">90天</button>
+  <div class="toolbar">
+    <div class="seg">
+      <button id="btnGold" class="gold on">黄金 XAU</button>
+      <button id="btnSilver" class="silver">白银 XAG</button>
+    </div>
+    <div class="tabs">
+      <button data-r="1">今日</button>
+      <button data-r="30" class="on">30天</button>
+      <button data-r="90">90天</button>
+    </div>
   </div>
   <canvas id="chart" height="90"></canvas>
 </div>
 
 <footer>
-  数据源：现价 gold-api.com（秒级）· 历史 CoinGecko PAXG（1:1 实物金锚定）· 汇率 ECB/frankfurter · 每 30 秒自动刷新<br>
+  口径：XAU/USD = 美元 / 金衡盎司（1 盎司 = 31.1035 克），国际现货黄金标准报价；元/克 = 该价 ÷ 31.1035 × 汇率<br>
+  数据源：现价 gold-api.com（秒级）· 历史 CoinGecko PAXG/KAG（1:1 实物金锚定）· 汇率 ECB/frankfurter · 每 30 秒自动刷新<br>
   「元/克」为国际金价按汇率折算的理论价，不等于国内金店零售价（含加工费与品牌溢价）。
 </footer>
 
 <script>
 const OZ = 31.1034768;
-let series = [], times = [], sessionOpen = null, fx = null;
-let daily = null;          // [[ts, price], ...] 90天历史
-let range = 30;            // 当前视图
+let fx = null;
+let asset = 'gold';        // 当前图表品种
+let range = 30;            // 当前时间视图
+
+// 每个品种独立的实时曲线缓存
+const live = {
+  gold:   { series: [], times: [], open: null, color: '#d4b46a', fill: 'rgba(212,180,106,0.06)' },
+  silver: { series: [], times: [], open: null, color: '#a8b4c0', fill: 'rgba(168,180,192,0.06)' },
+};
+// 每个品种独立的 90 天历史（[[ts,price],...]）
+const daily = { gold: null, silver: null };
 
 const chart = new Chart(document.getElementById('chart'), {
   type: 'line',
   data: { labels: [], datasets: [{
-    data: [], borderColor: '#d4b46a', borderWidth: 1.5,
-    pointRadius: 0, tension: 0.15,
-    fill: true, backgroundColor: 'rgba(212,180,106,0.06)'
+    data: [], borderColor: live.gold.color, borderWidth: 1.5,
+    pointRadius: 0, tension: 0.15, fill: true, backgroundColor: live.gold.fill
   }]},
   options: {
     animation: false, responsive: true,
@@ -105,7 +128,15 @@ const chart = new Chart(document.getElementById('chart'), {
       tooltip: {
         backgroundColor: '#1a1a1e', borderColor: '#26262a', borderWidth: 1,
         titleColor: '#7a7770', bodyColor: '#e8e6e1', displayColors: false,
-        callbacks: { label: c => '$' + Number(c.parsed.y).toFixed(2) }
+        callbacks: {
+          title: items => items[0].label + (asset === 'gold' ? ' · 黄金' : ' · 白银'),
+          // 人民币优先展示
+          label: c => {
+            const usd = Number(c.parsed.y);
+            const cny = usd / OZ * (fx || 6.65);
+            return ['¥' + cny.toFixed(2) + ' /克（人民币）', '$' + usd.toFixed(2) + ' /盎司'];
+          }
+        }
       }
     },
     scales: {
@@ -116,15 +147,20 @@ const chart = new Chart(document.getElementById('chart'), {
 });
 
 function drawChart() {
+  const a = live[asset];
+  chart.data.datasets[0].borderColor = a.color;
+  chart.data.datasets[0].backgroundColor = a.fill;
   if (range === 1) {
-    chart.data.labels = times;
-    chart.data.datasets[0].data = series;
-  } else if (daily) {
+    chart.data.labels = a.times;
+    chart.data.datasets[0].data = a.series;
+  } else {
+    const hist = daily[asset];
+    if (!hist) { chart.data.labels = []; chart.data.datasets[0].data = []; chart.update(); return; }
     const cut = Date.now() - range * 86400e3;
-    const pts = daily.filter(p => p[0] >= cut);
+    const pts = hist.filter(p => p[0] >= cut).map(p => [p[0], p[1]]);
     // 用最新实时价替换/追加今天这个点
-    const last = series.length ? series[series.length - 1] : null;
-    if (last !== null) {
+    if (a.series.length) {
+      const last = a.series[a.series.length - 1];
       const today0 = new Date(); today0.setHours(0,0,0,0);
       if (pts.length && pts[pts.length-1][0] >= today0.getTime()) pts[pts.length-1] = [today0.getTime(), last];
       else pts.push([today0.getTime(), last]);
@@ -135,6 +171,18 @@ function drawChart() {
   chart.update();
 }
 
+document.getElementById('btnGold').onclick = () => {
+  asset = 'gold';
+  document.getElementById('btnGold').classList.add('on');
+  document.getElementById('btnSilver').classList.remove('on');
+  drawChart();
+};
+document.getElementById('btnSilver').onclick = () => {
+  asset = 'silver';
+  document.getElementById('btnSilver').classList.add('on');
+  document.getElementById('btnGold').classList.remove('on');
+  drawChart();
+};
 document.querySelectorAll('.tabs button').forEach(b => {
   b.onclick = () => {
     document.querySelectorAll('.tabs button').forEach(x => x.classList.remove('on'));
@@ -151,35 +199,39 @@ async function fetchJSON(url) {
 }
 
 async function loadHistory() {
-  try {
-    daily = (await fetchJSON('https://api.coingecko.com/api/v3/coins/pax-gold/market_chart?vs_currency=usd&days=90&interval=daily')).prices;
-  } catch(e) { /* 历史拉不到就只画今日 */ }
+  const base = 'https://api.coingecko.com/api/v3/coins/';
+  try { daily.gold = (await fetchJSON(base + 'pax-gold/market_chart?vs_currency=usd&days=90&interval=daily')).prices; } catch(e) {}
+  try { daily.silver = (await fetchJSON(base + 'kinesis-silver/market_chart?vs_currency=usd&days=90&interval=daily')).prices; } catch(e) {}
 }
 
 async function refresh() {
   const st = document.getElementById('status');
   try {
     if (fx === null) {
-      try { fx = (await fetchJSON('https://api.frankfurter.dev/v1/latest?base=USD&symbols=CNY')).rates.CNY; } catch(e) { fx = 7.1; }
+      try { fx = (await fetchJSON('https://api.frankfurter.dev/v1/latest?base=USD&symbols=CNY')).rates.CNY; } catch(e) { fx = 6.65; }
     }
     const [xau, xag] = await Promise.all([
       fetchJSON('https://api.gold-api.com/price/XAU'),
       fetchJSON('https://api.gold-api.com/price/XAG'),
     ]);
-    // 今日基线 + 曲线存入 localStorage，重开页面不归零
-    const dayKey = 'gold-' + new Date().toISOString().slice(0,10);
-    if (sessionOpen === null) {
-      const saved = JSON.parse(localStorage.getItem(dayKey) || 'null');
-      if (saved) {
-        sessionOpen = saved.open;
-        series = saved.series || [];
-        times = saved.times || [];
-      } else {
-        sessionOpen = xau.price;
-        series = [];
+    const now = new Date();
+    const dayKey = 'metal-' + now.toISOString().slice(0,10);
+    const nowStr = now.toLocaleTimeString('zh-CN', {hour12:false});
+
+    // 各自的今日基线（localStorage 持久化，重开不归零）
+    for (const [key, px] of [['gold', xau.price], ['silver', xag.price]]) {
+      const a = live[key];
+      if (a.open === null) {
+        const saved = JSON.parse(localStorage.getItem(dayKey + '-' + key) || 'null');
+        if (saved) { a.open = saved.open; a.series = saved.series || []; a.times = saved.times || []; }
+        else { a.open = px; a.series = []; a.times = []; }
       }
+      a.series.push(px); a.times.push(nowStr);
+      if (a.series.length > 480) { a.series.shift(); a.times.shift(); }
+      localStorage.setItem(dayKey + '-' + key, JSON.stringify({open: a.open, series: a.series, times: a.times}));
     }
 
+    // 顶部卡片（黄金为主）
     document.getElementById('usd').textContent = xau.price.toFixed(2);
     const cnyPerG = xau.price / OZ * fx;
     document.getElementById('cny').textContent = cnyPerG.toFixed(2);
@@ -187,20 +239,15 @@ async function refresh() {
     document.getElementById('ag').textContent = xag.price.toFixed(3);
     document.getElementById('ratio').textContent = '金银比 ' + (xau.price / xag.price).toFixed(1);
 
-    const diff = xau.price - sessionOpen;
-    const pct = (diff / sessionOpen * 100);
+    const diff = xau.price - live.gold.open;
+    const pct = (diff / live.gold.open * 100);
     const chg = document.getElementById('usdChg');
     chg.textContent = (diff >= 0 ? '▲ +' : '▼ ') + diff.toFixed(2) + ' (' + pct.toFixed(2) + '%) 今日';
     chg.className = 'chg ' + (diff >= 0 ? 'up' : 'down');
 
-    const now = new Date().toLocaleTimeString('zh-CN', {hour12:false});
-    series.push(xau.price); times.push(now);
-    if (series.length > 480) { series.shift(); times.shift(); }
     drawChart();
-    localStorage.setItem(dayKey, JSON.stringify({open: sessionOpen, series, times}));
-
     st.className = '';
-    st.innerHTML = '<span class="dot"></span>实时 · ' + now;
+    st.innerHTML = '<span class="dot"></span>实时 · ' + nowStr;
   } catch (e) {
     st.className = 'err';
     st.innerHTML = '<span class="dot"></span>数据源异常，重试中…';
