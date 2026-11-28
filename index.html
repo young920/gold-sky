@@ -89,6 +89,8 @@
       <button data-r="1">今日</button>
       <button data-r="30" class="on">30天</button>
       <button data-r="90">90天</button>
+      <button data-r="180">半年</button>
+      <button data-r="365">一年</button>
     </div>
   </div>
   <canvas id="chart" height="90"></canvas>
@@ -200,8 +202,8 @@ async function fetchJSON(url) {
 
 async function loadHistory() {
   const base = 'https://api.coingecko.com/api/v3/coins/';
-  try { daily.gold = (await fetchJSON(base + 'pax-gold/market_chart?vs_currency=usd&days=90&interval=daily')).prices; } catch(e) {}
-  try { daily.silver = (await fetchJSON(base + 'kinesis-silver/market_chart?vs_currency=usd&days=90&interval=daily')).prices; } catch(e) {}
+  try { daily.gold = (await fetchJSON(base + 'pax-gold/market_chart?vs_currency=usd&days=365&interval=daily')).prices; } catch(e) {}
+  try { daily.silver = (await fetchJSON(base + 'kinesis-silver/market_chart?vs_currency=usd&days=365&interval=daily')).prices; } catch(e) {}
 }
 
 async function refresh() {
