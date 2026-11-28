@@ -73,7 +73,7 @@
 
 <script>
 const OZ = 31.1034768;
-let series = [], sessionOpen = null, fx = null;
+let series = [], times = [], sessionOpen = null, fx = null;
 
 const chart = new Chart(document.getElementById('chart'), {
   type: 'line',
@@ -101,13 +101,25 @@ async function refresh() {
   const st = document.getElementById('status');
   try {
     if (fx === null) {
-      try { fx = (await fetchJSON('https://api.frankfurter.app/latest?from=USD&to=CNY')).rates.CNY; } catch(e) { fx = 7.1; }
+      try { fx = (await fetchJSON('https://api.frankfurter.dev/v1/latest?base=USD&symbols=CNY')).rates.CNY; } catch(e) { fx = 7.1; }
     }
     const [xau, xag] = await Promise.all([
       fetchJSON('https://api.gold-api.com/price/XAU'),
       fetchJSON('https://api.gold-api.com/price/XAG'),
     ]);
-    if (sessionOpen === null) sessionOpen = xau.price;
+    // 今日基线 + 曲线存入 localStorage，重开页面不归零
+    const dayKey = 'gold-' + new Date().toISOString().slice(0,10);
+    if (sessionOpen === null) {
+      const saved = JSON.parse(localStorage.getItem(dayKey) || 'null');
+      if (saved) {
+        sessionOpen = saved.open;
+        series = saved.series || [];
+        times = saved.times || [];
+      } else {
+        sessionOpen = xau.price;
+        series = [];
+      }
+    }
 
     document.getElementById('usd').textContent = xau.price.toFixed(2);
     const cnyPerG = xau.price / OZ * fx;
@@ -119,15 +131,16 @@ async function refresh() {
     const diff = xau.price - sessionOpen;
     const pct = (diff / sessionOpen * 100);
     const chg = document.getElementById('usdChg');
-    chg.textContent = (diff >= 0 ? '▲ +' : '▼ ') + diff.toFixed(2) + ' (' + pct.toFixed(2) + '%) 本次会话';
+    chg.textContent = (diff >= 0 ? '▲ +' : '▼ ') + diff.toFixed(2) + ' (' + pct.toFixed(2) + '%) 今日';
     chg.className = 'chg ' + (diff >= 0 ? 'up' : 'down');
 
     const now = new Date().toLocaleTimeString('zh-CN', {hour12:false});
-    series.push(xau.price);
-    chart.data.labels.push(now);
-    chart.data.datasets[0].data.push(xau.price);
-    if (series.length > 240) { series.shift(); chart.data.labels.shift(); chart.data.datasets[0].data.shift(); }
+    series.push(xau.price); times.push(now);
+    chart.data.labels = times;
+    chart.data.datasets[0].data = series;
+    if (series.length > 480) { series.shift(); times.shift(); }
     chart.update();
+    localStorage.setItem(dayKey, JSON.stringify({open: sessionOpen, series, times}));
 
     st.className = '';
     st.innerHTML = '<span class="dot"></span>实时 · ' + now;
